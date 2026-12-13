@@ -10,6 +10,7 @@ calendar-based versions (YYYY.MM) for the AI-native era.
 ## [Unreleased]
 
 ### Added
+- **[Service governance](service/governance)** — opt in to access logs and RPC deadlines with `governance.WithDefaults()`. Add tracing, OTLP/gRPC export, Prometheus metrics and endpoint-specific policies independently.
 - **Nacos registry and config source** — `registry/nacos` and `config/source/nacos`.
 - **Scoped store state** — `store.Scope(s, database, table)` returns a store handle that confines every operation to a database/table without mutating the shared store (unlike `Init(Table(...))`, which is process-global and races between co-located components). Services, agents, and flows now each keep their state in their own table (`service/{name}`, `agent/{name}`, `flow/{name}`); the service path replaces the old `Init(store.Table(name))` global mutation with a scoped handle.
 - **Edge gateways** — two gRPC edge gateways behind one contract (`gateway/SPEC.md`, `gateway/rules.schema.json`) and one black-box suite (`gateway/conformance/`): a Go gateway (`gateway/proxy/`) and an OpenResty gateway with go-micro adapter Lua libraries (`gateway/openresty/`). Both discover services in etcd, Consul or Nacos, read hot-reloaded rules from a file, etcd, Consul or Nacos, and offer routes, load balancing, retries, `ip-restriction`, `jwt-auth` and `rate-limit`.
@@ -37,6 +38,7 @@ calendar-based versions (YYYY.MM) for the AI-native era.
 - **`micro new` generates gRPC services (behaviour change)** — every template now builds on `service/grpc`, so a new service runs on the gRPC server and client and is configured from the environment. It was on the default RPC server, which the edge gateways cannot reach. `micro build` Dockerfiles set `MICRO_SERVER_ADDRESS` to the exposed port. Generated `go.mod` and Dockerfiles target Go 1.26.
 
 ### Fixed
+- **RPC middleware** — deadline enforcement accepts lowercased gRPC headers. OpenTelemetry preserves local parents, replaces stale trace headers and traces client streams through completion. Separate Prometheus registries now receive their own observations.
 - **gRPC client closed its connection after every failed call** — any error, a service's own error included, closed the pooled connection once it was idle, so endpoints that return errors reconnected on each call. Only a broken connection is closed now.
 - **gRPC client streams were never retried** — the retry loop of `Stream` passed the wrong error to the retry policy.
 - **Options before `micro.Server` / `micro.Client` / `micro.Broker` were lost** — these replaced the component, dropping what earlier options had set on it. For example, `micro.New("orders", micro.Registry(etcd), micro.Server(grpcserver.NewServer()))` registered a service named `go.micro.server` in mDNS. Service-level options are now recorded and applied to a replacement, so their order no longer matters. This covers name, version, address, metadata, registry, broker, transport, selector, wrappers, handlers and `Service.Handle`.

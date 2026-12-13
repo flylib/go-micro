@@ -33,6 +33,7 @@ use (
 	./registry/nacos
 	./registry/nats
 	./server/grpc
+	./service/governance
 	./service/grpc
 	./store/mongo
 	./store/mysql

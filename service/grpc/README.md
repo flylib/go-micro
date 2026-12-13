@@ -27,6 +27,10 @@ MICRO_SERVER_ADDRESS=:9001 MICRO_REGISTRY=nacos MICRO_REGISTRY_ADDRESS=nacos:884
 
 Your options come last, so they win over the environment: `grpcservice.New("users", micro.Address(":9001"))` listens on `:9001` whatever `MICRO_SERVER_ADDRESS` says.
 
+For access logs and cross-service deadlines, pass `governance.WithDefaults()`
+from [service/governance](../governance). Tracing, metrics and traffic
+policies are opt-in.
+
 A service that registers anywhere but mDNS or the memory registry without a fixed listen address logs a warning at start. Kubernetes Services and eBPF tools such as Coroot need a fixed port.
 
 It is its own module because the core module cannot import `server/grpc` and `client/grpc`:
