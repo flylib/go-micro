@@ -13,6 +13,7 @@ package deadline
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/flylib/go-micro/client"
@@ -41,7 +42,19 @@ func (c *clientWrapper) Call(ctx context.Context, req client.Request, rsp interf
 		if remaining <= 0 {
 			return merr.New(req.Service(), "deadline already exceeded", 408)
 		}
-		ctx = metadata.Set(ctx, headers.Deadline, strconv.FormatInt(remaining.Milliseconds(), 10))
+		// A gRPC hop lowercases keys. Replace all spellings on a copy so
+		// the next transport cannot send the previous hop's budget.
+		md, ok := metadata.FromContext(ctx)
+		if !ok {
+			md = make(metadata.Metadata)
+		}
+		for k := range md {
+			if strings.EqualFold(k, headers.Deadline) {
+				delete(md, k)
+			}
+		}
+		md[headers.Deadline] = strconv.FormatInt(remaining.Milliseconds(), 10)
+		ctx = metadata.NewContext(ctx, md)
 	}
 	return c.Client.Call(ctx, req, rsp, opts...)
 }
@@ -52,20 +65,29 @@ func (c *clientWrapper) Call(ctx context.Context, req client.Request, rsp interf
 func NewHandlerWrapper() server.HandlerWrapper {
 	return func(next server.HandlerFunc) server.HandlerFunc {
 		return func(ctx context.Context, req server.Request, rsp interface{}) error {
-			v, ok := metadata.Get(ctx, headers.Deadline)
-			if !ok {
-				return next(ctx, req, rsp)
+			md, _ := metadata.FromContext(ctx)
+			var budget time.Duration
+			for key, value := range md {
+				if !strings.EqualFold(key, headers.Deadline) {
+					continue
+				}
+				ms, err := strconv.ParseInt(value, 10, 64)
+				if err != nil || ms > (1<<63-1)/int64(time.Millisecond) {
+					continue
+				}
+				if ms <= 0 {
+					return merr.New(req.Service(), "deadline already exceeded", 408)
+				}
+				if d := time.Duration(ms) * time.Millisecond; budget == 0 || d < budget {
+					budget = d
+				}
 			}
-			ms, err := strconv.ParseInt(v, 10, 64)
-			if err != nil {
+			if budget == 0 {
 				return next(ctx, req, rsp)
-			}
-			if ms <= 0 {
-				return merr.New(req.Service(), "deadline already exceeded", 408)
 			}
 			// WithTimeout only ever shrinks: if the local ctx is already
 			// tighter than the propagated budget, the tighter one wins
-			ctx, cancel := context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
+			ctx, cancel := context.WithTimeout(ctx, budget)
 			defer cancel()
 			return next(ctx, req, rsp)
 		}

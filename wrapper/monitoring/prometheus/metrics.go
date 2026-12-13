@@ -1,15 +1,10 @@
 package prometheus
 
 import (
-	"sync"
-
 	"github.com/prometheus/client_golang/prometheus"
 )
 
 // metrics bundles the counters/histograms used by the wrappers.
-// A metrics value is keyed by (name + namespace + subsystem) so that
-// multiple wrappers created with the same options share the same
-// collectors instead of failing with AlreadyRegisteredError.
 type metrics struct {
 	requestTotal    *prometheus.CounterVec
 	requestDuration *prometheus.HistogramVec
@@ -20,25 +15,9 @@ type metrics struct {
 // full request body) must not end up in Prometheus.
 var metricLabels = []string{"service", "endpoint", "status"}
 
-var (
-	metricsMu    sync.Mutex
-	metricsCache = map[string]*metrics{}
-)
-
-// getMetrics returns a cached metrics bundle for the given options, creating
-// and registering it on first use. Collectors that were already registered
-// on the underlying Registerer (e.g. because a user constructed two wrappers
-// with identical options) are reused transparently.
+// Let the registerer own collector identity and lifetime. Two services can
+// use identical metric names with independent registries or const labels.
 func getMetrics(opts Options) *metrics {
-	key := opts.Name + "\x00" + opts.Namespace + "\x00" + opts.Subsystem
-
-	metricsMu.Lock()
-	defer metricsMu.Unlock()
-
-	if m, ok := metricsCache[key]; ok {
-		return m
-	}
-
 	counter := prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace:   opts.Namespace,
@@ -62,12 +41,10 @@ func getMetrics(opts Options) *metrics {
 		metricLabels,
 	)
 
-	m := &metrics{
+	return &metrics{
 		requestTotal:    register(opts.Registerer, counter).(*prometheus.CounterVec),
 		requestDuration: register(opts.Registerer, histogram).(*prometheus.HistogramVec),
 	}
-	metricsCache[key] = m
-	return m
 }
 
 // register registers c on r. If an identical collector is already registered

@@ -56,8 +56,7 @@ func (r *mockClientRequest) Codec() codec.Writer { return nil }
 func (r *mockClientRequest) Stream() bool        { return false }
 
 // isolatedOpts returns wrapper options pinned to a fresh registry so each
-// test starts with its own counters. We also vary Name so cached metrics
-// bundles don't bleed between tests.
+// test starts with its own counters.
 func isolatedOpts(name string) []Option {
 	reg := prometheus.NewRegistry()
 	return []Option{ServiceName(name), Registerer(reg)}
@@ -184,16 +183,11 @@ func TestRegisterAlreadyRegistered(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	opts := []Option{ServiceName("test_dup"), Registerer(reg)}
 
-	_ = NewHandlerWrapper(opts...)
-	_ = NewHandlerWrapper(opts...)
-
-	// After resetting the cache we must still not panic, which proves the
-	// AlreadyRegisteredError branch in register() is exercised.
-	metricsMu.Lock()
-	delete(metricsCache, "test_dup\x00\x00")
-	metricsMu.Unlock()
-
-	_ = NewHandlerWrapper(opts...)
+	first := getMetrics(newOptions(opts...))
+	second := getMetrics(newOptions(opts...))
+	if first.requestTotal != second.requestTotal || first.requestDuration != second.requestDuration {
+		t.Fatal("collectors were not reused")
+	}
 }
 
 func TestStatusHelper(t *testing.T) {
@@ -202,5 +196,23 @@ func TestStatusHelper(t *testing.T) {
 	}
 	if status(errors.New("x")) != "fail" {
 		t.Error("non-nil error should yield fail")
+	}
+}
+
+func TestRegistererIsolation(t *testing.T) {
+	a, b := prometheus.NewRegistry(), prometheus.NewRegistry()
+	_ = NewHandlerWrapper(Registerer(a))
+	h := NewHandlerWrapper(Registerer(b))(func(context.Context, server.Request, interface{}) error { return nil })
+	if err := h(context.Background(), &mockServerRequest{service: "svc", endpoint: "Ping"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		reg  *prometheus.Registry
+		want int
+	}{{a, 0}, {b, 2}} {
+		families, err := tc.reg.Gather()
+		if err != nil || len(families) != tc.want {
+			t.Fatalf("got %d metric families, want %d, err=%v", len(families), tc.want, err)
+		}
 	}
 }

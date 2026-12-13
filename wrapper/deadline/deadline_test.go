@@ -139,3 +139,27 @@ func TestServerNoHeaderPassThrough(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGRPCBudgetAcrossHops(t *testing.T) {
+	inner := &capturingClient{}
+	c := NewClientWrapper()(inner)
+	h := NewHandlerWrapper()(func(ctx context.Context, _ server.Request, _ interface{}) error {
+		return c.Call(ctx, stubCliReq{}, nil)
+	})
+	ctx := metadata.Set(context.Background(), "micro-deadline", "0")
+	if err := h(ctx, stubSrvReq{}, nil); err == nil || merr.FromError(err).Code != 408 || inner.ctx != nil {
+		t.Fatalf("lowercase exhausted budget reached handler: %v", err)
+	}
+	ctx = metadata.Set(ctx, "micro-deadline", "3000")
+	if err := h(ctx, stubSrvReq{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	md, _ := metadata.FromContext(inner.ctx)
+	if len(md) != 1 || md[headers.Deadline] == "" {
+		t.Fatalf("want one refreshed deadline, got %v", md)
+	}
+	original, _ := metadata.FromContext(ctx)
+	if original["micro-deadline"] != "3000" {
+		t.Fatal("mutated incoming metadata")
+	}
+}

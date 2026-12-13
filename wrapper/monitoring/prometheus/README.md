@@ -110,10 +110,10 @@ Defaults:
 
 ## Reusing Collectors
 
-Creating multiple wrappers with the same options (e.g. `NewHandlerWrapper`
-and `NewClientWrapper` together) is safe: the collectors are cached per
-`(name, namespace, subsystem)` triple and `AlreadyRegisteredError` from
-Prometheus is handled transparently, so the existing collector is reused.
+Wrappers reuse matching collectors in the same Prometheus registry. Separate
+registries can use identical metric names without sharing observations.
+Use distinct subsystems for inbound and outbound traffic to count each
+direction separately.
 
 ## Testing
 
