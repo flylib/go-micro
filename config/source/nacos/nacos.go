@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/nacos-group/nacos-sdk-go/v2/clients"
@@ -18,11 +19,11 @@ import (
 )
 
 type nacosSource struct {
-	client config_client.IConfigClient
-	opts   source.Options
-	dataId string
-	group  string
-	format string
+	client  config_client.IConfigClient
+	initErr error
+	dataId  string
+	group   string
+	format  string
 }
 
 // NewSource returns a nacos-backed config source.
@@ -34,28 +35,40 @@ type nacosSource struct {
 //	)
 func NewSource(opts ...source.Option) source.Source {
 	options := source.NewOptions(opts...)
-	s := &nacosSource{opts: options, group: "DEFAULT_GROUP", format: "yaml"}
-
-	var addrs []string
-	var namespace string
-	var creds credentials
-	var grpcPort uint64
+	s := &nacosSource{group: "DEFAULT_GROUP", format: "yaml"}
 	if options.Context != nil {
-		if v, ok := options.Context.Value(addressKey{}).([]string); ok {
-			addrs = v
-		}
+		s.client, _ = options.Context.Value(configClientKey{}).(config_client.IConfigClient)
 		if v, ok := options.Context.Value(dataIdKey{}).(string); ok {
 			s.dataId = v
 		}
 		if v, ok := options.Context.Value(groupKey{}).(string); ok {
 			s.group = v
 		}
-		if v, ok := options.Context.Value(namespaceKey{}).(string); ok {
-			namespace = v
-		}
 		if v, ok := options.Context.Value(formatKey{}).(string); ok {
 			s.format = v
 		}
+	}
+	if s.client == nil {
+		s.client, s.initErr = newConfigClient(options)
+	}
+	return s
+}
+
+// NewConfigClient creates a client for use with WithConfigClient. Stop all
+// watchers before calling CloseClient. Data ID, group and format belong to
+// individual sources.
+func NewConfigClient(opts ...source.Option) (config_client.IConfigClient, error) {
+	return newConfigClient(source.NewOptions(opts...))
+}
+
+func newConfigClient(options source.Options) (config_client.IConfigClient, error) {
+	var addrs []string
+	var namespace string
+	var creds credentials
+	var grpcPort uint64
+	if options.Context != nil {
+		addrs, _ = options.Context.Value(addressKey{}).([]string)
+		namespace, _ = options.Context.Value(namespaceKey{}).(string)
 		creds, _ = options.Context.Value(authKey{}).(credentials)
 		grpcPort, _ = options.Context.Value(grpcPortKey{}).(uint64)
 	}
@@ -76,19 +89,22 @@ func NewSource(opts ...source.Option) source.Source {
 	}
 	cc := constant.ClientConfig{NamespaceId: namespace, TimeoutMs: 5000, NotLoadCacheAtStart: true, LogLevel: "warn",
 		Username: creds.username, Password: creds.password}
-	client, err := clients.NewConfigClient(vo.NacosClientParam{ClientConfig: &cc, ServerConfigs: scs})
-	if err == nil {
-		s.client = client
+	return clients.NewConfigClient(vo.NacosClientParam{ClientConfig: &cc, ServerConfigs: scs})
+}
+
+func (s *nacosSource) validate() error {
+	if s.initErr != nil {
+		return s.initErr
 	}
-	return s
+	if s.dataId == "" {
+		return errors.New("nacos source requires WithDataId")
+	}
+	return nil
 }
 
 func (s *nacosSource) Read() (*source.ChangeSet, error) {
-	if s.client == nil {
-		return nil, errors.New("nacos config client not initialised")
-	}
-	if s.dataId == "" {
-		return nil, errors.New("nacos source requires WithDataId")
+	if err := s.validate(); err != nil {
+		return nil, err
 	}
 	data, err := s.client.GetConfig(vo.ConfigParam{DataId: s.dataId, Group: s.group})
 	if err != nil {
@@ -102,8 +118,8 @@ func (s *nacosSource) Read() (*source.ChangeSet, error) {
 func (s *nacosSource) Write(*source.ChangeSet) error { return nil }
 
 func (s *nacosSource) Watch() (source.Watcher, error) {
-	if s.client == nil {
-		return nil, errors.New("nacos config client not initialised")
+	if err := s.validate(); err != nil {
+		return nil, err
 	}
 	w := &watcher{s: s, ch: make(chan *source.ChangeSet, 4), exit: make(chan struct{})}
 	err := s.client.ListenConfig(vo.ConfigParam{
@@ -127,9 +143,11 @@ func (s *nacosSource) Watch() (source.Watcher, error) {
 func (s *nacosSource) String() string { return "nacos" }
 
 type watcher struct {
-	s    *nacosSource
-	ch   chan *source.ChangeSet
-	exit chan struct{}
+	s       *nacosSource
+	ch      chan *source.ChangeSet
+	exit    chan struct{}
+	stop    sync.Once
+	stopErr error
 }
 
 func (w *watcher) Next() (*source.ChangeSet, error) {
@@ -142,15 +160,14 @@ func (w *watcher) Next() (*source.ChangeSet, error) {
 }
 
 func (w *watcher) Stop() error {
-	select {
-	case <-w.exit:
-	default:
+	w.stop.Do(func() {
 		close(w.exit)
-		_ = w.s.client.CancelListenConfig(vo.ConfigParam{DataId: w.s.dataId, Group: w.s.group})
-	}
-	return nil
+		w.stopErr = w.s.client.CancelListenConfig(vo.ConfigParam{DataId: w.s.dataId, Group: w.s.group})
+	})
+	return w.stopErr
 }
 
+type configClientKey struct{}
 type addressKey struct{}
 type dataIdKey struct{}
 type groupKey struct{}
@@ -168,6 +185,13 @@ func set(k, v interface{}) source.Option {
 		}
 		o.Context = context.WithValue(o.Context, k, v)
 	}
+}
+
+// WithConfigClient lets NewSource borrow a client, overriding connection
+// options. The caller owns the client. Use only one active watcher per
+// (group, data ID) on a given client, as required by the SDK.
+func WithConfigClient(c config_client.IConfigClient) source.Option {
+	return set(configClientKey{}, c)
 }
 
 // WithAddress sets nacos server addresses (host:port).
