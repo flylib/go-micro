@@ -24,12 +24,14 @@ type options struct {
 	extract      TraceExtractor
 	slow         time.Duration
 	injectLogger bool
+	errorDetails bool
 }
 
 func newOptions(opts []Option) *options {
 	o := &options{
 		extract:      defaultExtractor,
 		injectLogger: true,
+		errorDetails: true,
 	}
 	for _, opt := range opts {
 		opt(o)
@@ -86,4 +88,10 @@ func WithSlowThreshold(d time.Duration) Option {
 // Each request then pays for one derived logger.
 func WithContextLogger(enabled bool) Option {
 	return func(o *options) { o.injectLogger = enabled }
+}
+
+// WithErrorDetails controls inclusion of raw error messages in access logs.
+// Status codes and log levels are unaffected. Standalone wrappers default to true.
+func WithErrorDetails(enabled bool) Option {
+	return func(o *options) { o.errorDetails = enabled }
 }

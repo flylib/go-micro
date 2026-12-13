@@ -296,3 +296,15 @@ func TestParseTraceparent(t *testing.T) {
 		})
 	}
 }
+
+func TestOmitErrorDetails(t *testing.T) {
+	l, out := newTestLogger()
+	err := merr.New("svc", "private detail", 429)
+	h := NewHandlerWrapper(WithLogger(l), WithErrorDetails(false))(func(context.Context, server.Request, interface{}) error { return err })
+	if got := h(tracedCtx(), stubSrvReq{}, nil); got != err {
+		t.Fatalf("error was changed: %v", got)
+	}
+	if s := out.String(); !strings.Contains(s, "code=429") || strings.Contains(s, "private detail") {
+		t.Fatalf("unexpected access log: %q", s)
+	}
+}

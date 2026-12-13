@@ -139,7 +139,7 @@ func (o *options) record(base logger.Logger, kind, name string, fields map[strin
 	}
 	out[fieldDuration] = took.String()
 	out[fieldCode] = code
-	if err != nil {
+	if err != nil && o.errorDetails {
 		out[fieldError] = errorDetail(err)
 	}
 	base.Fields(out).Log(level, kind+" "+name)
