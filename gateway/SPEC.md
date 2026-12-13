@@ -301,7 +301,8 @@ gRPC metadata keys are case-insensitive. go-micro's `metadata.Get` also handles 
 
 | Header | Gateway behaviour |
 |---|---|
-| `traceparent` | Forward if present and valid. Otherwise MUST generate one, so service logs (`wrapper/logging`) carry a `trace_id`. |
+| `traceparent` | Forward a valid value unchanged by default. Otherwise generate a new one. With tracing enabled the Go gateway propagates its upstream client span as parent, retaining the incoming trace ID for valid requests. |
+| `tracestate` | With tracing enabled, propagate the state of the active trace. Discard stale state when starting a new trace. |
 | `grpc-timeout` | Forward (§6). |
 | `authorization` | Forward unchanged, so services can still verify the token themselves with `wrapper/auth`. |
 | `x-forwarded-for` | Append the client IP. |
@@ -450,6 +451,7 @@ Static settings, read once. Names reuse go-micro's existing environment variable
 | `MICRO_GATEWAY_RULES` | Rules source URI, see below |
 | `MICRO_GATEWAY_TRUSTED_PROXIES` | Comma-separated CIDRs (§7) |
 | `MICRO_GATEWAY_UPSTREAM_TLS` | `true` to dial nodes with TLS |
+| `MICRO_GATEWAY_TRACING` | Go gateway only. Set to `true` for [OTLP/gRPC tracing](proxy/README.md#distributed-tracing). Disabled by default. |
 | `MICRO_BROKER` / `MICRO_BROKER_ADDRESS` | Broker for WebSocket push and topics (§2.3): `nats`, or empty for none. Go gateway only. |
 | `MICRO_GATEWAY_WS_UPSTREAM` | `host:port` of a Go gateway's HTTP entry that `/ws` is forwarded to (§2.3). Gateways that forward WebSocket only. |
 

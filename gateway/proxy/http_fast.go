@@ -46,6 +46,7 @@ func (g *Gateway) serveFast(ctx *fasthttp.RequestCtx) {
 	var pc *prepared
 	var node string
 	var err error
+	g.startTrace(c)
 	defer func() { g.access(c, pc, node, start, err) }()
 
 	// HTTP rules first (SPEC 2.2), on the raw path
@@ -64,7 +65,7 @@ func (g *Gateway) serveFast(ctx *fasthttp.RequestCtx) {
 		}
 		var out []byte
 		var hdr metadata.MD
-		pc, out, hdr, err = g.transcode(c.ctx, c, hr, vars, query, ctx.PostBody(), &node)
+		pc, out, hdr, err = g.transcode(c, hr, vars, query, ctx.PostBody(), &node)
 		if err != nil {
 			writeFastError(ctx, err, serviceOf(pc))
 			return
@@ -98,7 +99,7 @@ func (g *Gateway) serveFast(ctx *fasthttp.RequestCtx) {
 	var reply *frame
 	var hdr metadata.MD
 	// the body stays valid until the handler returns, after the call ends
-	pc, reply, hdr, err = g.callJSON(c.ctx, c, ctx.PostBody(), &node)
+	pc, reply, hdr, err = g.callJSON(c, ctx.PostBody(), &node)
 	if err != nil {
 		writeFastError(ctx, err, serviceOf(pc))
 		return

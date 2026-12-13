@@ -31,12 +31,41 @@ It is configured by the bootstrap settings of [SPEC.md §11](../SPEC.md#11-boots
 | `MICRO_REGISTRY_USERNAME`, `MICRO_REGISTRY_PASSWORD` | — | Nacos credentials (auth is on by default since Nacos 3.0). A `nacos://` rules source without `user:pass@` uses them too. |
 | `MICRO_GATEWAY_RULES` | — | Rules source: `file://`, `etcd://`, `consul://` or `nacos://`. `none` means convention routing with no plugins. |
 | `MICRO_GATEWAY_TRUSTED_PROXIES` | — | CIDRs whose `x-forwarded-for` is trusted |
+| `MICRO_GATEWAY_TRACING` | `false` | Set to `true` for OTLP/gRPC traces |
 | `MICRO_GATEWAY_UPSTREAM_TLS` | `false` | Dial nodes with TLS |
 | `MICRO_BROKER`, `MICRO_BROKER_ADDRESS` | — | `nats` and its addresses: the broker for WebSocket push and topics |
 
 **Behaviour on bad rules.** If the rules document is missing or invalid at start-up, the gateway refuses to start. If a later update is invalid, the gateway logs the error and keeps the previous rules.
 
 **Streams.** Services are reached at `/<service>.<Handler>/<Method>`, the path go-micro's own gRPC client uses. All four RPC types are forwarded.
+
+## Distributed tracing
+
+Set these variables on the Go gateway process alongside its registry and rules settings.
+
+```bash
+export MICRO_GATEWAY_TRACING=true
+export OTEL_SERVICE_NAME=micro-gateway
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
+export OTEL_TRACES_SAMPLER=parentbased_always_on
+```
+
+Use the same OTLP/gRPC collector for all [instrumented services](../../service/governance#traces-and-metrics).
+Give each service a distinct name. The gateway defaults to `micro-gateway`.
+Use TLS for remote collectors. An embedded gateway accepts
+`proxy.WithTraceProvider(provider)`. Call `gw.Stop()` before shutting down the provider.
+
+A gRPC, HTTP/JSON or WebSocket RPC starts a server span. A call that reaches
+upstream selection also starts a client span across retries. Gateway access
+logs include the entry span ID and trace ID. Search for that trace ID to
+follow the RPCs and message deliveries. Supply a separate `traceparent`
+in WebSocket call metadata to trace individual calls independently.
+
+The gateway accepts one valid W3C version-00 parent. Missing, malformed or
+duplicate parents start a new trace. Parent-based sampling honors the incoming
+sample flag. At a public boundary, strip untrusted `traceparent` and `tracestate`
+headers before the gateway if callers should have no control over sampling.
+With tracing off, valid trace headers pass through as before.
 
 ## HTTP/JSON entry
 

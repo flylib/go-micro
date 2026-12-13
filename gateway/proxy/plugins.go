@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc/metadata"
 )
@@ -30,8 +31,10 @@ type call struct {
 	clientIP string
 	account  string            // set by jwt-auth
 	forward  map[string]string // metadata set by jwt-auth forward_claims
-	trace    string            // effective traceparent, for the access log
-	entry    string            // "grpc" or "http"
+	span     trace.Span
+	upstream trace.Span
+	trace    string // effective traceparent, for the access log
+	entry    string // "grpc", "http" or "ws"
 }
 
 // plugin checks a call; a non-nil error is a gateway error that ends it.

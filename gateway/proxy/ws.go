@@ -135,6 +135,7 @@ func (g *Gateway) serveWS(w http.ResponseWriter, r *http.Request) {
 		clientIP: clientIP(hostOfString(r.RemoteAddr), md, g.opts.TrustedProxies),
 	}
 	var err error
+	g.startTrace(c)
 	defer func() { g.access(c, nil, "", start, err) }()
 
 	if r.Method != http.MethodGet {
@@ -370,6 +371,16 @@ func (c *wsConn) open(m *wsIn) {
 // callMetadata is the connection's metadata plus the call's own.
 func (c *wsConn) callMetadata(extra map[string]string) metadata.MD {
 	md := c.md.Copy()
+	// A call with its own parent must not inherit a different trace's
+	// vendor state from the handshake.
+	if c.g.tracer != nil {
+		for k := range extra {
+			if strings.EqualFold(k, hdrTraceparent) {
+				md.Delete("tracestate")
+				break
+			}
+		}
+	}
 	for k, v := range extra {
 		k = strings.ToLower(k)
 		if validMetadataKey(k) {
@@ -405,11 +416,12 @@ func (c *wsConn) unary(ctx context.Context, wc *wsCall, id string, cl *call, bod
 	var pc *prepared
 	var node string
 	var err error
+	c.g.startTrace(cl)
 	defer func() { c.g.access(cl, pc, node, start, err) }()
 	defer wc.cancel()
 
 	var reply *frame
-	pc, reply, _, err = c.g.callJSON(ctx, cl, body, &node)
+	pc, reply, _, err = c.g.callJSON(cl, body, &node)
 	if c.finish(id, wc) {
 		err = errCanceled()
 		c.fail(id, err, "")
@@ -427,6 +439,7 @@ func (c *wsConn) stream(ctx context.Context, wc *wsCall, id string, cl *call) {
 	var pc *prepared
 	var node string
 	var err error
+	c.g.startTrace(cl)
 	defer func() { c.g.access(cl, pc, node, start, err) }()
 	defer wc.cancel()
 
@@ -446,7 +459,7 @@ func (c *wsConn) stream(ctx context.Context, wc *wsCall, id string, cl *call) {
 		end()
 		return
 	}
-	up, cancel, done, oerr := c.g.open(ctx, pc, "json", &node)
+	up, cancel, done, oerr := c.g.open(cl.ctx, pc, "json", &node)
 	if oerr != nil {
 		err = oerr
 		end()

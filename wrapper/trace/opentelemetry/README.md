@@ -31,3 +31,9 @@ Place tracing outside logging to log the current span ID. The client
 wrapper traces logical calls, publishes and streams. A stream span remains
 open across a successful half-close. Always close the stream, even if you
 stop reading early. Use the call wrapper for individual attempts.
+
+Message spans use `PRODUCER` for client publish and `CONSUMER` for subscriber
+processing. Both carry `messaging.destination.name` and
+`messaging.operation.type` (`send` or `process`). The publish span covers
+the client call. Asynchronous brokers may acknowledge delivery later.
+Use stable topic names without personal data.

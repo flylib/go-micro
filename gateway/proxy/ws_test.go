@@ -82,7 +82,7 @@ func echoUpstream(t *testing.T) string {
 
 // wsGateway starts a gateway with the rules doc (which gets version: 1)
 // and returns its HTTP entry URL.
-func wsGateway(t *testing.T, doc string, b broker.Broker) (string, *Gateway) {
+func wsGateway(t *testing.T, doc string, b broker.Broker, extra ...Option) (string, *Gateway) {
 	t.Helper()
 	reg := registry.NewMemoryRegistry()
 	if err := reg.Register(&registry.Service{Name: "echo", Nodes: []*registry.Node{
@@ -90,7 +90,7 @@ func wsGateway(t *testing.T, doc string, b broker.Broker) (string, *Gateway) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	opts := []Option{Registry(reg)}
+	opts := append([]Option{Registry(reg)}, extra...)
 	if b != nil {
 		opts = append(opts, Broker(b))
 	}

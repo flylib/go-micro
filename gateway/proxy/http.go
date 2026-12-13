@@ -103,6 +103,7 @@ func (g *Gateway) serveJSON(w http.ResponseWriter, r *http.Request) {
 	var pc *prepared
 	var node string
 	var err error
+	g.startTrace(c)
 	defer func() { g.access(c, pc, node, start, err) }()
 
 	if err = checkContentType(r.Header.Get("Content-Type")); err != nil {
@@ -123,7 +124,7 @@ func (g *Gateway) serveJSON(w http.ResponseWriter, r *http.Request) {
 
 	var reply *frame
 	var hdr metadata.MD
-	pc, reply, hdr, err = g.callJSON(r.Context(), c, body, &node)
+	pc, reply, hdr, err = g.callJSON(c, body, &node)
 	if err != nil {
 		writeHTTPError(w, err, serviceOf(pc))
 		return
@@ -159,6 +160,7 @@ func (g *Gateway) serveRule(w http.ResponseWriter, r *http.Request) bool {
 	var pc *prepared
 	var node string
 	var err error
+	g.startTrace(c)
 	defer func() { g.access(c, pc, node, start, err) }()
 
 	if err = checkContentType(r.Header.Get("Content-Type")); err != nil {
@@ -173,7 +175,7 @@ func (g *Gateway) serveRule(w http.ResponseWriter, r *http.Request) bool {
 	}
 	var out []byte
 	var hdr metadata.MD
-	pc, out, hdr, err = g.transcode(r.Context(), c, hr, vars, r.URL.Query(), body, &node)
+	pc, out, hdr, err = g.transcode(c, hr, vars, r.URL.Query(), body, &node)
 	if err != nil {
 		writeHTTPError(w, err, serviceOf(pc))
 		return true
@@ -193,14 +195,14 @@ func (g *Gateway) serveRule(w http.ResponseWriter, r *http.Request) bool {
 
 // transcode runs an HTTP rule call (SPEC 2.2): build the request message,
 // call the rule's target like an HTTP/JSON entry call, apply response_body.
-func (g *Gateway) transcode(ctx context.Context, c *call, hr *httpRule, vars map[string]string, query url.Values,
+func (g *Gateway) transcode(c *call, hr *httpRule, vars map[string]string, query url.Values,
 	body []byte, node *string) (*prepared, []byte, metadata.MD, error) {
 
 	msg, err := hr.build(body, vars, query)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	pc, reply, hdr, err := g.callJSON(ctx, c, msg, node)
+	pc, reply, hdr, err := g.callJSON(c, msg, node)
 	if err != nil {
 		return pc, nil, nil, err
 	}
@@ -211,7 +213,7 @@ func (g *Gateway) transcode(ctx context.Context, c *call, hr *httpRule, vars map
 // callJSON runs one HTTP/JSON call once the entry has checked and read the
 // request, whichever HTTP server it runs on: prepare, open a node, send
 // the body as one json message and take the one reply (SPEC 2.1).
-func (g *Gateway) callJSON(ctx context.Context, c *call, body []byte, node *string) (*prepared, *frame, metadata.MD, error) {
+func (g *Gateway) callJSON(c *call, body []byte, node *string) (*prepared, *frame, metadata.MD, error) {
 	if len(body) == 0 {
 		body = []byte("{}")
 	}
@@ -219,7 +221,7 @@ func (g *Gateway) callJSON(ctx context.Context, c *call, body []byte, node *stri
 	if err != nil {
 		return pc, nil, nil, err
 	}
-	up, cancel, done, err := g.open(ctx, pc, "json", node)
+	up, cancel, done, err := g.open(c.ctx, pc, "json", node)
 	if err != nil {
 		return pc, nil, nil, err
 	}

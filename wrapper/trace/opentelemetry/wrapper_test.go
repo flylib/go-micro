@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	sdk "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type request struct{ client.Request }
@@ -105,5 +106,17 @@ func TestPublishSubscribeParent(t *testing.T) {
 	if len(spans) != 2 || !spans[1].Parent().IsRemote() || spans[1].Parent().SpanID() != spans[0].SpanContext().SpanID() ||
 		spans[1].SpanContext().TraceID() != spans[0].SpanContext().TraceID() {
 		t.Fatal("subscriber lost publish span")
+	}
+	if spans[0].SpanKind() != trace.SpanKindProducer || spans[1].SpanKind() != trace.SpanKindConsumer {
+		t.Fatalf("unexpected messaging kinds: %s and %s", spans[0].SpanKind(), spans[1].SpanKind())
+	}
+	for i, operation := range []string{"send", "process"} {
+		attrs := map[string]string{}
+		for _, kv := range spans[i].Attributes() {
+			attrs[string(kv.Key)] = kv.Value.AsString()
+		}
+		if attrs["messaging.destination.name"] != "events" || attrs["messaging.operation.type"] != operation {
+			t.Fatalf("unexpected %s attributes: %v", operation, attrs)
+		}
 	}
 }

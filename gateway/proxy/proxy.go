@@ -41,6 +41,7 @@ import (
 	"github.com/flylib/go-micro/selector/p2c"
 	mgrpc "github.com/flylib/go-micro/util/grpc"
 	"github.com/valyala/fasthttp"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -55,6 +56,7 @@ type Options struct {
 	TrustedProxies []netip.Prefix
 	UpstreamTLS    *tls.Config // nil: plaintext h2c to nodes
 	Logger         logger.Logger
+	TraceProvider  trace.TracerProvider
 	Broker         broker.Broker // nil: no WebSocket push or topics (SPEC 2.3)
 }
 
@@ -90,6 +92,7 @@ type Gateway struct {
 	conns        *conns
 	srv          *grpc.Server
 	log          logger.Logger
+	tracer       trace.Tracer
 
 	httpMu   sync.Mutex
 	httpSrvs []*http.Server     // HTTP/JSON entries started by ServeAPI
@@ -125,6 +128,10 @@ func New(opts ...Option) (*Gateway, error) {
 		conns:        newConns(o.UpstreamTLS),
 		log:          o.Logger,
 		stop:         make(chan struct{}),
+	}
+
+	if o.TraceProvider != nil {
+		g.tracer = o.TraceProvider.Tracer("github.com/flylib/go-micro/gateway/proxy")
 	}
 
 	if o.Rules == nil {
@@ -287,12 +294,13 @@ func (g *Gateway) handle(_ any, in grpc.ServerStream) (err error) {
 
 	var pc *prepared
 	var node string
+	g.startTrace(c)
 	defer func() { g.access(c, pc, node, start, err) }()
 
 	if pc, err = g.prepare(c); err != nil {
 		return err
 	}
-	up, cancel, done, err := g.open(ctx, pc, contentSubtype(md), &node)
+	up, cancel, done, err := g.open(c.ctx, pc, contentSubtype(md), &node)
 	if err != nil {
 		return err
 	}
@@ -367,6 +375,7 @@ func (g *Gateway) prepare(c *call) (*prepared, error) {
 	if c.account != "" {
 		pc.out.Set(hdrAccount, c.account)
 	}
+	g.traceUpstream(c, pc)
 	c.trace = first(pc.out, hdrTraceparent)
 	return pc, nil
 }
@@ -536,6 +545,7 @@ func (g *Gateway) access(c *call, pc *prepared, node string, start time.Time, er
 		rt, service = pc.route, pc.service
 	}
 	code := status.Code(err)
+	c.endTrace(rt, code)
 	level := logger.InfoLevel
 	switch code {
 	case codes.OK:
@@ -561,7 +571,11 @@ func (g *Gateway) access(c *call, pc *prepared, node string, start time.Time, er
 	if node != "" {
 		fields["upstream"] = node
 	}
-	if tp := strings.Split(c.trace, "-"); len(tp) == 4 {
+	if c.span != nil && c.span.SpanContext().IsValid() {
+		sc := c.span.SpanContext()
+		fields["trace_id"] = sc.TraceID().String()
+		fields["span_id"] = sc.SpanID().String()
+	} else if tp := strings.Split(c.trace, "-"); len(tp) == 4 {
 		fields["trace_id"] = tp[1]
 	}
 	if err != nil {

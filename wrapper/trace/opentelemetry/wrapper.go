@@ -7,6 +7,7 @@ import (
 	"github.com/flylib/go-micro/client"
 	"github.com/flylib/go-micro/registry"
 	"github.com/flylib/go-micro/server"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -77,10 +78,10 @@ func NewSubscriberWrapper(opts ...Option) server.SubscriberWrapper {
 				return next(ctx, msg)
 			}
 			name := "Sub from " + msg.Topic()
-			spanOpts := []trace.SpanStartOption{
-				trace.WithSpanKind(trace.SpanKindServer),
-			}
-			ctx, span := options.start(ctx, name, spanOpts...)
+			ctx, span := options.start(ctx, name,
+				trace.WithSpanKind(trace.SpanKindConsumer),
+				trace.WithAttributes(attribute.String("messaging.destination.name", msg.Topic()), attribute.String("messaging.operation.type", "process")),
+			)
 			defer span.End()
 			if err := next(ctx, msg); err != nil {
 				span.SetStatus(codes.Error, err.Error())
@@ -153,10 +154,10 @@ func (w *clientWrapper) Publish(ctx context.Context, p client.Message, opts ...c
 		return w.Client.Publish(ctx, p, opts...)
 	}
 	name := fmt.Sprintf("Pub to %s", p.Topic())
-	spanOpts := []trace.SpanStartOption{
-		trace.WithSpanKind(trace.SpanKindClient),
-	}
-	ctx, span := w.opts.start(ctx, name, spanOpts...)
+	ctx, span := w.opts.start(ctx, name,
+		trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithAttributes(attribute.String("messaging.destination.name", p.Topic()), attribute.String("messaging.operation.type", "send")),
+	)
 	defer span.End()
 	if err := w.Client.Publish(ctx, p, opts...); err != nil {
 		span.SetStatus(codes.Error, err.Error())

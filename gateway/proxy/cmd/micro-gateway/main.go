@@ -12,13 +12,16 @@
 //	MICRO_REGISTRY_PASSWORD        nacos password
 //	MICRO_GATEWAY_RULES            rules source URI, or "none"
 //	MICRO_GATEWAY_TRUSTED_PROXIES  comma-separated CIDRs
+//	MICRO_GATEWAY_TRACING          "true" to export traces via OTLP/gRPC
 //	MICRO_GATEWAY_UPSTREAM_TLS     "true" to dial nodes with TLS
 //	MICRO_BROKER                   nats, or empty: broker for WebSocket push and topics
 //	MICRO_BROKER_ADDRESS           comma-separated broker addresses
 package main
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -35,6 +38,7 @@ import (
 	"github.com/flylib/go-micro/registry/consul"
 	"github.com/flylib/go-micro/registry/etcd"
 	"github.com/flylib/go-micro/registry/nacos"
+	"github.com/flylib/go-micro/service/governance/otlp"
 )
 
 func main() {
@@ -44,7 +48,7 @@ func main() {
 	}
 }
 
-func run() error {
+func run() (runErr error) {
 	reg, err := newRegistry()
 	if err != nil {
 		return err
@@ -80,6 +84,19 @@ func run() error {
 	}
 	if os.Getenv("MICRO_GATEWAY_UPSTREAM_TLS") == "true" {
 		opts = append(opts, proxy.UpstreamTLS(&tls.Config{MinVersion: tls.VersionTLS12}))
+	}
+
+	if os.Getenv("MICRO_GATEWAY_TRACING") == "true" {
+		name := strings.TrimSpace(os.Getenv("OTEL_SERVICE_NAME"))
+		if name == "" {
+			name = "micro-gateway"
+		}
+		tp, err := otlp.New(context.Background(), name)
+		if err != nil {
+			return fmt.Errorf("gateway tracing: %w", err)
+		}
+		defer func() { runErr = errors.Join(runErr, tp.Close()) }()
+		opts = append(opts, proxy.WithTraceProvider(tp))
 	}
 
 	gw, err := proxy.New(opts...)
