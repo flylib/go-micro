@@ -451,7 +451,7 @@ func (c *cache) run(service string) {
 			c.setStatus(err)
 
 			if a > 3 {
-				logger.Logf(log.DebugLevel, "rcache: ", err, " backing off ", d)
+				logger.Logf(log.DebugLevel, "rcache: %v, backing off %v", err, d)
 				a = 0
 			}
 
@@ -474,7 +474,7 @@ func (c *cache) run(service string) {
 			c.setStatus(err)
 
 			if b > 3 {
-				logger.Logf(log.DebugLevel, "rcache: ", err, " backing off ", d)
+				logger.Logf(log.DebugLevel, "rcache: %v, backing off %v", err, d)
 				b = 0
 			}
 
