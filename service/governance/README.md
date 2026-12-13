@@ -69,6 +69,23 @@ W3C Trace Context by default, with a per-service override via
 Pass the handler context to outbound RPCs and publishes. Database drivers
 and clients used directly need their own instrumentation.
 
+Point the [Go gateway](../../gateway/proxy#distributed-tracing) and every
+service at the same collector. Each process creates its own provider with
+the service name. Use the wrapped service client for both calls and events.
+
+```go
+// Inside a handler, ctx carries the current server span.
+c := svc.Client()
+msg := c.NewMessage("orders.created", event)
+return c.Publish(ctx, msg)
+```
+
+On the receiving service, use `micro.RegisterSubscriber` and pass its
+handler context to downstream calls. Starting a new background context
+here breaks the chain. Direct broker SDK calls bypass these wrappers.
+The [end-to-end smoke test](../../examples/smoke#distributed-tracing)
+checks the complete path through NATS and Kafka.
+
 Logs include service, endpoint, duration and outcome, with trace and span
 IDs when available. Raw error details are omitted by default in this preset.
 The standalone logging wrapper still includes them. Tracing records errors
