@@ -5,8 +5,11 @@ import (
 	"errors"
 	"net"
 	"os"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/nacos-group/nacos-sdk-go/v2/clients"
 	"github.com/nacos-group/nacos-sdk-go/v2/clients/naming_client"
@@ -28,54 +31,100 @@ const (
 )
 
 type nacosRegistry struct {
-	client    naming_client.INamingClient
+	mu sync.RWMutex
+	*namingConnection
+	registryConfig
+}
+
+type registryConfig struct {
 	opts      registry.Options
 	group     string
 	namespace string
 }
 
+type namingConfig struct {
+	client  constant.ClientConfig
+	servers []constant.ServerConfig
+}
+
+// A registry and each active watcher hold one reference. Injected clients
+// have no config here and are always closed by their owner.
+type namingConnection struct {
+	client naming_client.INamingClient
+	config *namingConfig
+	refs   int
+}
+
+func (c *namingConnection) release() {
+	c.refs--
+	if c.refs == 0 && c.config != nil {
+		c.client.CloseClient()
+	}
+}
+
 // NewRegistry returns a nacos-backed registry.
 func NewRegistry(opts ...registry.Option) registry.Registry {
 	r := &nacosRegistry{}
-	if err := configure(r, opts...); err != nil {
+	if err := r.Init(opts...); err != nil {
 		panic(err)
 	}
 	return r
 }
 
-func configure(r *nacosRegistry, opts ...registry.Option) error {
+func (r *nacosRegistry) Init(opts ...registry.Option) error {
+	return r.configure(clients.NewNamingClient, opts...)
+}
+
+func (r *nacosRegistry) configure(create func(vo.NacosClientParam) (naming_client.INamingClient, error), opts ...registry.Option) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	next := registryConfig{opts: r.opts, group: os.Getenv(EnvGroup), namespace: os.Getenv(EnvNamespace)}
 	for _, o := range opts {
-		o(&r.opts)
+		o(&next.opts)
+	}
+	conn := &namingConnection{refs: 1}
+	if ctx := next.opts.Context; ctx != nil {
+		if g, ok := ctx.Value(groupNameKey{}).(string); ok {
+			next.group = g
+		}
+		if ns, ok := ctx.Value(namespaceKey{}).(string); ok {
+			next.namespace = ns
+		}
+		conn.client, _ = ctx.Value(namingClientKey{}).(naming_client.INamingClient)
 	}
 
-	// the environment applies where no option is given: the names the
-	// gateways use (gateway/SPEC.md section 11)
-	r.group = os.Getenv(EnvGroup) // "" is DEFAULT_GROUP
-	r.namespace = os.Getenv(EnvNamespace)
-	if r.opts.Context != nil {
-		if g, ok := r.opts.Context.Value(groupNameKey{}).(string); ok {
-			r.group = g
-		}
-		if ns, ok := r.opts.Context.Value(namespaceKey{}).(string); ok {
-			r.namespace = ns
-		}
-		// pre-built client wins
-		if c, ok := r.opts.Context.Value(namingClientKey{}).(naming_client.INamingClient); ok {
-			r.client = c
+	old := r.namingConnection
+	if conn.client == nil {
+		cfg := &namingConfig{client: next.clientConfig(), servers: next.serverConfigs()}
+		// Cmd.Init may supply the same registry address again via the
+		// environment. Group is a per-request option, not a connection key.
+		if old != nil && reflect.DeepEqual(old.config, cfg) {
+			r.registryConfig = next
 			return nil
 		}
+		// The SDK fills server defaults in place.
+		cc := cfg.client
+		client, err := create(vo.NacosClientParam{ClientConfig: &cc, ServerConfigs: slices.Clone(cfg.servers)})
+		if err != nil {
+			return err
+		}
+		conn.client, conn.config = client, cfg
 	}
+	r.registryConfig, r.namingConnection = next, conn
+	if old != nil {
+		old.release()
+	}
+	return nil
+}
 
-	cc := r.clientConfig()
+func (r *registryConfig) serverConfigs() []constant.ServerConfig {
 	var grpcPort uint64
-	if r.opts.Context != nil {
-		grpcPort, _ = r.opts.Context.Value(grpcPortKey{}).(uint64)
-	}
-
 	var scs []constant.ServerConfig
-	if r.opts.Context != nil {
-		if v, ok := r.opts.Context.Value(serverConfigsKey{}).([]constant.ServerConfig); ok {
-			scs = v
+	if ctx := r.opts.Context; ctx != nil {
+		grpcPort, _ = ctx.Value(grpcPortKey{}).(uint64)
+		if v, ok := ctx.Value(serverConfigsKey{}).([]constant.ServerConfig); ok {
+			scs = slices.Clone(v)
 		}
 	}
 	if len(scs) == 0 {
@@ -94,27 +143,26 @@ func configure(r *nacosRegistry, opts ...registry.Option) error {
 			scs = append(scs, constant.ServerConfig{IpAddr: host, Port: port, GrpcPort: grpcPort})
 		}
 	}
-
-	client, err := clients.NewNamingClient(vo.NacosClientParam{
-		ClientConfig:  &cc,
-		ServerConfigs: scs,
-	})
-	if err != nil {
-		return err
+	for i := range scs {
+		if scs[i].Port == 0 {
+			scs[i].Port = defaultPort
+		}
+		if scs[i].GrpcPort == 0 {
+			scs[i].GrpcPort = scs[i].Port + constant.RpcPortOffset
+		}
 	}
-	r.client = client
-	return nil
-}
-
-func (r *nacosRegistry) Init(opts ...registry.Option) error {
-	return configure(r, opts...)
+	return scs
 }
 
 func (r *nacosRegistry) Options() registry.Options {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	return r.opts
 }
 
 func (r *nacosRegistry) Register(s *registry.Service, _ ...registry.RegisterOption) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	if s == nil || len(s.Nodes) == 0 {
 		return errors.New("require at least one node")
 	}
@@ -146,6 +194,8 @@ func (r *nacosRegistry) Register(s *registry.Service, _ ...registry.RegisterOpti
 }
 
 func (r *nacosRegistry) Deregister(s *registry.Service, _ ...registry.DeregisterOption) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	if s == nil || len(s.Nodes) == 0 {
 		return errors.New("require at least one node")
 	}
@@ -170,6 +220,8 @@ func (r *nacosRegistry) Deregister(s *registry.Service, _ ...registry.Deregister
 }
 
 func (r *nacosRegistry) GetService(name string, _ ...registry.GetOption) ([]*registry.Service, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	instances, err := r.client.SelectInstances(vo.SelectInstancesParam{
 		ServiceName: name,
 		GroupName:   r.group,
@@ -213,6 +265,8 @@ func (r *nacosRegistry) GetService(name string, _ ...registry.GetOption) ([]*reg
 }
 
 func (r *nacosRegistry) ListServices(_ ...registry.ListOption) ([]*registry.Service, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	var services []*registry.Service
 	for page := uint32(1); ; page++ {
 		list, err := r.client.GetAllServicesInfo(vo.GetAllServiceInfoParam{
@@ -235,6 +289,8 @@ func (r *nacosRegistry) ListServices(_ ...registry.ListOption) ([]*registry.Serv
 }
 
 func (r *nacosRegistry) Watch(opts ...registry.WatchOption) (registry.Watcher, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return newWatcher(r, opts...)
 }
 
@@ -258,7 +314,7 @@ func splitAddress(addr string) (string, uint64, error) {
 // clientConfig builds the SDK client config. For the namespace and the
 // credentials an option wins over WithClientConfig, which wins over the
 // environment.
-func (r *nacosRegistry) clientConfig() constant.ClientConfig {
+func (r *registryConfig) clientConfig() constant.ClientConfig {
 	cc := constant.ClientConfig{
 		NotLoadCacheAtStart: true,
 		// a registry must observe services going away; without this the

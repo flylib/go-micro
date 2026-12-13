@@ -20,6 +20,8 @@ import (
 // registry/cache, which merges updates into what it already holds.
 type nacosWatcher struct {
 	r       *nacosRegistry
+	conn    *namingConnection
+	stop    sync.Once
 	service string
 	results chan *registry.Result
 	exit    chan struct{}
@@ -40,6 +42,7 @@ func newWatcher(r *nacosRegistry, opts ...registry.WatchOption) (registry.Watche
 
 	w := &nacosWatcher{
 		r:       r,
+		conn:    r.namingConnection,
 		service: wo.Service,
 		results: make(chan *registry.Result, 64),
 		exit:    make(chan struct{}),
@@ -57,9 +60,10 @@ func newWatcher(r *nacosRegistry, opts ...registry.WatchOption) (registry.Watche
 		},
 	}
 
-	if err := r.client.Subscribe(w.param); err != nil {
+	if err := w.conn.client.Subscribe(w.param); err != nil {
 		return nil, err
 	}
+	w.conn.refs++
 	return w, nil
 }
 
@@ -134,11 +138,11 @@ func (w *nacosWatcher) Next() (*registry.Result, error) {
 }
 
 func (w *nacosWatcher) Stop() {
-	select {
-	case <-w.exit:
-		return
-	default:
+	w.stop.Do(func() {
 		close(w.exit)
-		_ = w.r.client.Unsubscribe(w.param)
-	}
+		_ = w.conn.client.Unsubscribe(w.param)
+		w.r.mu.Lock()
+		defer w.r.mu.Unlock()
+		w.conn.release()
+	})
 }

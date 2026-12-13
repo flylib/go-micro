@@ -46,6 +46,7 @@ An option wins over `WithClientConfig`, which wins over the environment.
 
 ## Behaviour
 
+- **Repeated initialization.** Calling `Init` with the same resolved servers and client settings reuses the naming client. Group changes apply to subsequent requests. After a successful client replacement, existing watchers stay on their original connection until stopped. The registry closes a replaced client once its last watcher stops. Callers own clients passed via `WithNamingClient`.
 - **One instance per node.** Each node is one Nacos instance, with go-micro's metadata stored as plain instance metadata. The [OpenResty gateway](../../gateway/openresty) reads this format.
 - **Watching.** The watcher turns each Nacos push into per-node create and delete events, so caches drop removed nodes.
 - **One instance per client.** A Nacos 2.x+ client holds one instance per service. Each process (each service node) needs its own registry client, which go-micro services have anyway.
