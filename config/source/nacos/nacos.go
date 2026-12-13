@@ -127,11 +127,7 @@ func (s *nacosSource) Watch() (source.Watcher, error) {
 		OnChange: func(_, _, _, data string) {
 			cs := &source.ChangeSet{Data: []byte(data), Format: s.format, Source: s.String(), Timestamp: time.Now()}
 			cs.Checksum = cs.Sum()
-			select {
-			case w.ch <- cs:
-			case <-w.exit:
-			default:
-			}
+			w.push(cs)
 		},
 	})
 	if err != nil {
@@ -145,9 +141,32 @@ func (s *nacosSource) String() string { return "nacos" }
 type watcher struct {
 	s       *nacosSource
 	ch      chan *source.ChangeSet
+	pushMu  sync.Mutex
 	exit    chan struct{}
 	stop    sync.Once
 	stopErr error
+}
+
+// Every change is a complete snapshot. On overflow, discard the oldest
+// queued snapshot so a slow reader can still converge on the final value.
+func (w *watcher) push(cs *source.ChangeSet) {
+	w.pushMu.Lock()
+	defer w.pushMu.Unlock()
+	select {
+	case <-w.exit:
+		return
+	default:
+	}
+	select {
+	case w.ch <- cs:
+		return
+	default:
+	}
+	select {
+	case <-w.ch:
+	default: // Next already drained the queue.
+	}
+	w.ch <- cs // Only the producer can fill the slot, and producers are serialized.
 }
 
 func (w *watcher) Next() (*source.ChangeSet, error) {

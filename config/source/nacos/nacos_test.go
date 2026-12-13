@@ -87,3 +87,23 @@ func TestMissingDataID(t *testing.T) {
 		t.Fatal("Watch accepted empty data ID")
 	}
 }
+
+func TestBurstKeepsLatestSnapshot(t *testing.T) {
+	client := &fakeConfigClient{listeners: make(map[string]vo.ConfigParam)}
+	s := NewSource(WithConfigClient(client), WithDataId("db.yml"))
+	w, err := s.Watch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Stop()
+	p := client.listeners["DEFAULT_GROUP/db.yml"]
+	for _, data := range []string{"a", "b", "c", "d", "e", "final"} {
+		p.OnChange("", p.Group, p.DataId, data)
+	}
+	for _, want := range []string{"c", "d", "e", "final"} {
+		cs, err := w.Next()
+		if err != nil || string(cs.Data) != want || cs.Checksum != cs.Sum() {
+			t.Fatalf("Next = %v, %v, want %s with matching checksum", cs, err, want)
+		}
+	}
+}

@@ -45,3 +45,7 @@ watcher cancels only that subscription.
 
 Existing calls to `NewSource` without `WithConfigClient` still create an
 independent client.
+
+Watchers deliver complete snapshots. If a consumer falls behind and the
+buffer fills, each new snapshot displaces the oldest pending one. Use
+Nacos history when you need every intermediate revision.
