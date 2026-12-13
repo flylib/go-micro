@@ -5,11 +5,13 @@ import (
 
 	"github.com/flylib/go-micro/client"
 	"github.com/flylib/go-micro/server"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
 type Options struct {
 	TraceProvider trace.TracerProvider
+	Propagator    propagation.TextMapPropagator
 
 	CallFilter       CallFilter
 	StreamFilter     StreamFilter
@@ -34,6 +36,12 @@ type SubscriberFilter func(context.Context, server.Message) bool
 type HandlerFilter func(context.Context, server.Request) bool
 
 type Option func(*Options)
+
+// WithPropagator sets propagation for this wrapper only. By default the
+// wrapper follows the global OpenTelemetry propagator.
+func WithPropagator(p propagation.TextMapPropagator) Option {
+	return func(o *Options) { o.Propagator = p }
+}
 
 func WithTraceProvider(tp trace.TracerProvider) Option {
 	return func(o *Options) {

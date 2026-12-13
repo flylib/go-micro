@@ -11,7 +11,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// NewCallWrapper accepts an opentracing Tracer and returns a Call Wrapper.
+// NewCallWrapper instruments each RPC attempt.
 func NewCallWrapper(opts ...Option) client.CallWrapper {
 	options := Options{}
 	for _, o := range opts {
@@ -26,7 +26,7 @@ func NewCallWrapper(opts ...Option) client.CallWrapper {
 			spanOpts := []trace.SpanStartOption{
 				trace.WithSpanKind(trace.SpanKindClient),
 			}
-			ctx, span := StartSpanFromContext(ctx, options.TraceProvider, name, spanOpts...)
+			ctx, span := options.start(ctx, name, spanOpts...)
 			defer span.End()
 			if err := cf(ctx, node, req, rsp, opts); err != nil {
 				span.SetStatus(codes.Error, err.Error())
@@ -38,7 +38,7 @@ func NewCallWrapper(opts ...Option) client.CallWrapper {
 	}
 }
 
-// NewHandlerWrapper accepts an opentracing Tracer and returns a Handler Wrapper.
+// NewHandlerWrapper instruments incoming RPCs.
 func NewHandlerWrapper(opts ...Option) server.HandlerWrapper {
 	options := Options{}
 	for _, o := range opts {
@@ -53,7 +53,7 @@ func NewHandlerWrapper(opts ...Option) server.HandlerWrapper {
 			spanOpts := []trace.SpanStartOption{
 				trace.WithSpanKind(trace.SpanKindServer),
 			}
-			ctx, span := StartSpanFromContext(ctx, options.TraceProvider, name, spanOpts...)
+			ctx, span := options.start(ctx, name, spanOpts...)
 			defer span.End()
 			if err := h(ctx, req, rsp); err != nil {
 				span.SetStatus(codes.Error, err.Error())
@@ -65,7 +65,7 @@ func NewHandlerWrapper(opts ...Option) server.HandlerWrapper {
 	}
 }
 
-// NewSubscriberWrapper accepts an opentracing Tracer and returns a Subscriber Wrapper.
+// NewSubscriberWrapper instruments incoming messages.
 func NewSubscriberWrapper(opts ...Option) server.SubscriberWrapper {
 	options := Options{}
 	for _, o := range opts {
@@ -80,7 +80,7 @@ func NewSubscriberWrapper(opts ...Option) server.SubscriberWrapper {
 			spanOpts := []trace.SpanStartOption{
 				trace.WithSpanKind(trace.SpanKindServer),
 			}
-			ctx, span := StartSpanFromContext(ctx, options.TraceProvider, name, spanOpts...)
+			ctx, span := options.start(ctx, name, spanOpts...)
 			defer span.End()
 			if err := next(ctx, msg); err != nil {
 				span.SetStatus(codes.Error, err.Error())
@@ -100,35 +100,24 @@ func NewClientWrapper(opts ...Option) client.Wrapper {
 		o(&options)
 	}
 	return func(c client.Client) client.Client {
-		w := &clientWrapper{
-			Client:        c,
-			tp:            options.TraceProvider,
-			callFilter:    options.CallFilter,
-			streamFilter:  options.StreamFilter,
-			publishFilter: options.PublishFilter,
-		}
-		return w
+		return &clientWrapper{Client: c, opts: options}
 	}
 }
 
 type clientWrapper struct {
 	client.Client
-
-	tp            trace.TracerProvider
-	callFilter    CallFilter
-	streamFilter  StreamFilter
-	publishFilter PublishFilter
+	opts Options
 }
 
 func (w *clientWrapper) Call(ctx context.Context, req client.Request, rsp interface{}, opts ...client.CallOption) error {
-	if w.callFilter != nil && w.callFilter(ctx, req) {
+	if w.opts.CallFilter != nil && w.opts.CallFilter(ctx, req) {
 		return w.Client.Call(ctx, req, rsp, opts...)
 	}
 	name := fmt.Sprintf("%s.%s", req.Service(), req.Endpoint())
 	spanOpts := []trace.SpanStartOption{
 		trace.WithSpanKind(trace.SpanKindClient),
 	}
-	ctx, span := StartSpanFromContext(ctx, w.tp, name, spanOpts...)
+	ctx, span := w.opts.start(ctx, name, spanOpts...)
 	defer span.End()
 	if err := w.Client.Call(ctx, req, rsp, opts...); err != nil {
 		span.SetStatus(codes.Error, err.Error())
@@ -139,32 +128,35 @@ func (w *clientWrapper) Call(ctx context.Context, req client.Request, rsp interf
 }
 
 func (w *clientWrapper) Stream(ctx context.Context, req client.Request, opts ...client.CallOption) (client.Stream, error) {
-	if w.streamFilter != nil && w.streamFilter(ctx, req) {
+	if w.opts.StreamFilter != nil && w.opts.StreamFilter(ctx, req) {
 		return w.Client.Stream(ctx, req, opts...)
 	}
 	name := fmt.Sprintf("%s.%s", req.Service(), req.Endpoint())
 	spanOpts := []trace.SpanStartOption{
 		trace.WithSpanKind(trace.SpanKindClient),
 	}
-	ctx, span := StartSpanFromContext(ctx, w.tp, name, spanOpts...)
-	defer span.End()
+	ctx, span := w.opts.start(ctx, name, spanOpts...)
 	stream, err := w.Client.Stream(ctx, req, opts...)
 	if err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		span.RecordError(err)
+		span.End()
+		return stream, err
 	}
-	return stream, err
+	s := &tracedStream{Stream: stream, span: span}
+	s.stop = context.AfterFunc(ctx, func() { s.finish(ctx.Err()) })
+	return s, nil
 }
 
 func (w *clientWrapper) Publish(ctx context.Context, p client.Message, opts ...client.PublishOption) error {
-	if w.publishFilter != nil && w.publishFilter(ctx, p) {
+	if w.opts.PublishFilter != nil && w.opts.PublishFilter(ctx, p) {
 		return w.Client.Publish(ctx, p, opts...)
 	}
 	name := fmt.Sprintf("Pub to %s", p.Topic())
 	spanOpts := []trace.SpanStartOption{
 		trace.WithSpanKind(trace.SpanKindClient),
 	}
-	ctx, span := StartSpanFromContext(ctx, w.tp, name, spanOpts...)
+	ctx, span := w.opts.start(ctx, name, spanOpts...)
 	defer span.End()
 	if err := w.Client.Publish(ctx, p, opts...); err != nil {
 		span.SetStatus(codes.Error, err.Error())

@@ -1,14 +1,33 @@
 # OpenTelemetry wrappers
 
-OpenTelemetry wrappers propagate traces (spans) accross services.
-
-## Usage
+Use [service/governance](../../../service/governance) for a combined preset
+with an optional OTLP/gRPC exporter, or apply the wrappers individually.
 
 ```go
-service := micro.NewService(
-    micro.Name("go.micro.srv.greeter"),
-    micro.WrapClient(opentelemetry.NewClientWrapper()),
-    micro.WrapHandler(opentelemetry.NewHandlerWrapper()),
-    micro.WrapSubscriber(opentelemetry.NewSubscriberWrapper()),
+import (
+    "github.com/flylib/go-micro"
+    tracing "github.com/flylib/go-micro/wrapper/trace/opentelemetry"
+    "go.opentelemetry.io/otel/propagation"
+)
+
+opts := []tracing.Option{
+    tracing.WithTraceProvider(provider),
+    tracing.WithPropagator(propagation.TraceContext{}),
+}
+svc := micro.New("orders",
+    micro.WrapClient(tracing.NewClientWrapper(opts...)),
+    micro.WrapHandler(tracing.NewHandlerWrapper(opts...)),
+    micro.WrapSubscriber(tracing.NewSubscriberWrapper(opts...)),
 )
 ```
+
+The caller owns the provider. Standalone wrappers use the global provider
+and propagator when their options are omitted. A local active span stays
+the parent of nested calls. When there is no active span, the wrapper
+extracts the remote parent from metadata. It injects the new span into a
+private metadata copy before handing control to the next wrapper.
+
+Place tracing outside logging to log the current span ID. The client
+wrapper traces logical calls, publishes and streams. A stream span remains
+open across a successful half-close. Always close the stream, even if you
+stop reading early. Use the call wrapper for individual attempts.
